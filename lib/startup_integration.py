@@ -72,7 +72,8 @@ def strip_block(contents, entry=None):
 
 
 class Integration:
-    def __init__(self, home=None, state=None, config=None, source=None, defaults=None, zdotdir=None):
+    def __init__(self, home=None, state=None, config=None, source=None, defaults=None, zdotdir=None,
+                 superseded=None):
         self.home = (home or paths.home()).resolve()
         self.state = state or paths.state_dir()
         self.config = config or paths.xdg_config_home() / "envy"
@@ -80,6 +81,8 @@ class Integration:
         self.backup = self.state / "backups/chezmoi"
         self.ledger = self.state / "startup-integration.json"
         self.defaults = defaults or {}
+        # Chezmoi sources of predecessor managers that a bundle declares retired.
+        self.superseded = list(superseded or [])
         self.zdotdir = Path(zdotdir or os.environ.get("ZDOTDIR") or self.home)
 
     def load(self):
@@ -173,6 +176,37 @@ unset _ENVY_LOGIN_READY
             raise IntegrationError(f"Customized legacy startup file: {target}; reconcile it with its recorded original before upgrading")
         return None
 
+    def superseded_base(self, relative, target, base):
+        """Drop an exact predecessor rendering, keeping content added after it.
+
+        Only a byte-exact prefix rendered from a bundle-declared retired source
+        is replaced, by the bundle's host skeleton when one exists. Anything
+        else, including an edited rendering, is retained as host content.
+        """
+        for configured in self.superseded:
+            source = Path(configured)
+            if configured.startswith("~/"):
+                source = self.home / configured[2:]
+            if not source.is_absolute() or not source.is_dir():
+                continue
+            try:
+                result = subprocess.run(["chezmoi", "cat", str(target), "--source", str(source)],
+                                        capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            rendered = result.stdout
+            if result.returncode or not rendered.strip() or not base.startswith(rendered):
+                continue
+            remainder = base[len(rendered):].lstrip(b"\n")
+            replacement = b""
+            skeleton = self.defaults.get(relative)
+            if skeleton and Path(skeleton).is_file():
+                replacement = read_file(Path(skeleton))
+            if replacement and remainder and not replacement.endswith(b"\n"):
+                replacement += b"\n"
+            return replacement + remainder
+        return None
+
     def prepare(self):
         value = self.load()
         if value["pending"]:
@@ -190,6 +224,19 @@ unset _ENVY_LOGIN_READY
             base_path = None if entry else self.original(relative, contents, written)
             if base_path is not None:
                 base = read_file(Path(base_path)) if base_path else b""
+            else:
+                replaced = self.superseded_base(relative, target, base)
+                if replaced is not None:
+                    # Archive the retired content; the content-addressed base
+                    # lets an interrupted converge verify what it will write.
+                    name = relative.replace("/", "%")
+                    archive = self.state / "backups/startup/superseded" / f"{name}.{digest(base)}"
+                    if not archive.exists():
+                        atomic_write(archive, base)
+                    prepared = self.state / "backups/startup/bases" / f"{name}.{digest(replaced)}"
+                    if not prepared.exists():
+                        atomic_write(prepared, replaced)
+                    base_path, base = str(prepared), replaced
             created = entry["created"] if entry else not target.exists() or base_path == ""
             # Bundles may supply a host skeleton only when no original exists.
             if created and not base and relative in self.defaults:
@@ -285,11 +332,14 @@ def main():
     parser.add_argument("action", choices=("prepare", "converge", "verify", "remove"))
     args = parser.parse_args()
     manifest = os.environ.get("ENVY_MANIFEST")
-    defaults = {}
+    startup = {}
     if manifest:
-        defaults = json.loads(Path(manifest).read_text()).get("settings", {}).get("startup", {}).get("defaults", {})
+        startup = json.loads(Path(manifest).read_text()).get("settings", {}).get("startup", {})
+    superseded = startup.get("superseded_sources", [])
+    if not isinstance(superseded, list) or not all(isinstance(item, str) for item in superseded):
+        parser.exit(1, "envy startup: settings.startup.superseded_sources must be a list of paths\n")
     try:
-        integration = Integration(defaults=defaults)
+        integration = Integration(defaults=startup.get("defaults", {}), superseded=superseded)
         if os.environ.get("ENVY_DRY_RUN") in {"1", "true"} and args.action != "verify":
             print(f"Would {args.action} startup includes")
             return

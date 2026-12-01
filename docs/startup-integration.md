@@ -51,5 +51,13 @@ skeleton paths. Available skeletons seed only absent originals; existing host
 files are retained. Seeded host configuration is retained on removal. Paths
 specific to an organization belong in its bundle.
 
+Optional `settings.startup.superseded_sources` lists chezmoi source directories
+of a retired predecessor manager (absolute, or `~/`-relative to HOME). When a
+startup file's host content begins with the byte-exact rendering of that source,
+envy replaces that prefix with the bundle's host skeleton, or nothing, and keeps
+any content added after it. Edited renderings, unrendered files, and missing
+sources are left untouched. The replaced content is archived under the envy state
+directory's `backups/startup/superseded/` and is not restored on removal.
+
 Verification: `envy verify --only chezmoi` and `envy doctor chezmoi`. Repair:
 `envy upgrade --only chezmoi`. Dry-run does not write hooks or journal state.

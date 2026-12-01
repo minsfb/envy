@@ -24,7 +24,12 @@ _zp_root={{ (joinPath .xdgDataHome "envy/zsh") | quote }}
 if [[ -d "$_zp_root/zsh-completions/src" ]]; then
   fpath=("$_zp_root/zsh-completions/src" $fpath)
 fi
-autoload -Uz compinit && compinit
+# A private dump keeps host or tool compinit calls with a different fpath from
+# invalidating the cache, which would otherwise rebuild it on every start.
+_nv_zcompdump="${XDG_CACHE_HOME:-$HOME/.cache}/envy/zcompdump-$ZSH_VERSION"
+[[ -d "${_nv_zcompdump:h}" ]] || mkdir -p "${_nv_zcompdump:h}"
+autoload -Uz compinit && compinit -d "$_nv_zcompdump"
+unset _nv_zcompdump
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=*'
 typeset -U path PATH

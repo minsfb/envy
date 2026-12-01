@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import shutil
 import sys
@@ -315,6 +316,58 @@ nvm() {
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, f"{system}/npm\n")
             self.assertEqual(result.stderr, "")
+
+    def test_interactive_hooks_defer_nvm_until_project_selection_changes(self):
+        log = self.home / "nvm.log"
+        fixture = self.target / "nvm.sh"
+        fixture.write_text('echo load >> "$NVM_FIXTURE_LOG"\n' + fixture.read_text()
+                           .replace("nvm() {\n", 'nvm() {\n  echo "nvm $*" >> "$NVM_FIXTURE_LOG"\n')
+                           .replace("echo 'synthetic nvm selection diagnostic'", ":"))
+        (self.project.parent / ".nvmrc").write_text("22.0.0\n")
+        outside, elsewhere = self.home / "outside", self.home / "elsewhere"
+        outside.mkdir()
+        elsewhere.mkdir()
+        environment = {**self.environment, "PATH": f"{self.default_bin}:{self.environment['PATH']}",
+                       "ENVY_NVM_ENABLED": "1", "ENVY_NODE_BACKEND": "nvm",
+                       "ENVY_NODE_BIN": str(self.default_bin), "NVM_FIXTURE_LOG": str(log)}
+        steps = [(outside, []), (elsewhere, []),
+                 (self.project, ["load", "nvm use --silent"]), (self.project.parent, []),
+                 (outside, ["nvm use --silent default"]), (elsewhere, [])]
+        for shell, name in ((shutil.which("zsh"), "zsh"), ("/bin/bash", "bash")):
+            if not shell:
+                continue
+            # Zsh reselects from chpwd; Bash from its prompt hook.
+            hook = "_nv_nvm_prompt; " if name == "bash" else ""
+            report = 'printf "%s\\n" "$(command -v node)"; cat "$NVM_FIXTURE_LOG" 2>/dev/null; echo @@'
+            script = (ROOT / f"chezmoi/dot_config/envy/nvm-init.{name}").read_text() + f"\n{report}\n"
+            for directory, _ in steps[1:]:
+                script += f": > \"$NVM_FIXTURE_LOG\"; cd {shlex.quote(str(directory))}; {hook}{report}\n"
+            log.unlink(missing_ok=True)
+            result = subprocess.run([shell, "-c", script], env=environment, cwd=outside,
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            blocks = [block.strip().splitlines() for block in result.stdout.split("@@")[:-1]]
+            self.assertEqual(len(blocks), len(steps), result.stdout)
+            for (directory, calls), lines in zip(steps, blocks):
+                expected = self.project_bin if directory in (self.project, self.project.parent) else self.default_bin
+                self.assertEqual(lines[0], f"{expected}/node", (name, directory))
+                self.assertEqual(lines[1:], calls, (name, directory))
+
+    def test_lazy_nvm_command_loads_nvm_on_first_use(self):
+        log = self.home / "nvm.log"
+        fixture = self.target / "nvm.sh"
+        fixture.write_text('echo load >> "$NVM_FIXTURE_LOG"\n' + fixture.read_text())
+        environment = {**self.environment, "PATH": f"{self.default_bin}:{self.environment['PATH']}",
+                       "ENVY_NODE_BIN": str(self.default_bin), "NVM_FIXTURE_LOG": str(log)}
+        for shell in (shutil.which("zsh"), "/bin/bash"):
+            if not shell:
+                continue
+            log.unlink(missing_ok=True)
+            script = ('. "$ENVY_ROOT/lib/nvm.sh"; nv_nvm_lazy; test ! -e "$NVM_FIXTURE_LOG"; '
+                      'nvm use --silent default >/dev/null; nvm deactivate; cat "$NVM_FIXTURE_LOG"')
+            result = subprocess.run([shell, "-c", script], env=environment, cwd=self.home,
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout), (0, "load\n"), result.stderr)
 
 
 if __name__ == "__main__":

@@ -170,6 +170,51 @@ class StartupIntegrationTest(StartupFixture):
         self.assertFalse(self.manager.ledger.exists())
         self.assertEqual((self.home / ".bashrc").read_bytes(), b"old generated plus personal edits\n")
 
+    def superseded_fixture(self, rendered=b"# predecessor generated\n"):
+        predecessor = self.home / ".local/share/predecessor/source"
+        predecessor.mkdir(parents=True)
+        self.manager.superseded = ["~/.local/share/predecessor/source", str(self.home / "missing")]
+        calls = []
+
+        def render(command, **kwargs):
+            calls.append(command)
+            output = rendered if command[2].endswith((".bashrc", ".zshrc")) else b""
+            return subprocess.CompletedProcess(command, 0 if output else 1, output, b"")
+        return predecessor, calls, patch("startup_integration.subprocess.run", side_effect=render)
+
+    def test_superseded_rendering_is_replaced_and_later_additions_kept(self):
+        predecessor, calls, render = self.superseded_fixture()
+        self.install()  # Existing integration from before the bundle declared the source.
+        bashrc, zshrc = self.home / ".bashrc", self.home / ".zshrc"
+        block = bashrc.read_bytes()
+        bashrc.write_bytes(b"# predecessor generated\n" + block + b"# installer addition\n")
+        zshrc.write_bytes(b"# predecessor generated\n" + zshrc.read_bytes())
+        skeleton = self.home / "skeleton"
+        skeleton.write_bytes(b"# host default")
+        self.manager.defaults = {".zshrc": str(skeleton)}
+        with render:
+            self.install()
+        self.assertTrue(all(call[-1] == str(predecessor) for call in calls))
+        self.assertEqual(bashrc.read_bytes(), b"# installer addition\n" + block)
+        self.assertTrue(zshrc.read_bytes().startswith(b"# host default\n" + BEGIN))
+        archived = sorted(p.name for p in (self.manager.state / "backups/startup/superseded").iterdir())
+        self.assertEqual([name.split(".")[1] for name in archived], ["bashrc", "zshrc"])
+        self.manager.verify()
+        with render:
+            self.install()  # Idempotent: nothing left to replace.
+        self.assertEqual(bashrc.read_bytes(), b"# installer addition\n" + block)
+        self.manager.remove()
+        self.assertEqual(bashrc.read_bytes(), b"# installer addition\n")
+
+    def test_edited_superseded_rendering_is_retained(self):
+        _, _, render = self.superseded_fixture()
+        edited = b"# predecessor edited\n# predecessor generated\n"
+        (self.home / ".bashrc").write_bytes(edited)
+        with render:
+            self.install()
+        self.assertTrue((self.home / ".bashrc").read_bytes().startswith(edited + BEGIN))
+        self.assertFalse((self.manager.state / "backups/startup").exists())
+
     def test_first_failed_install_keeps_original(self):
         self.legacy_fixture(b"# original host rc\n")
         with patch.object(self.manager, "written_targets", return_value=set()):

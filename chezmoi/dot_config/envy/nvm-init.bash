@@ -1,9 +1,9 @@
 if [[ "${ENVY_NVM_ENABLED:-}" == 1 && "${ENVY_NODE_BACKEND:-}" != system && -r "$ENVY_ROOT/lib/nvm.sh" ]]; then
   source "$ENVY_ROOT/lib/nvm.sh"
-  if nv_nvm_load; then
+  if nv_nvm_lazy; then
     _nv_nvm_prompt() {
       if [[ "${_nv_nvm_previous_pwd:-}" != "$PWD" ]]; then
-        nv_nvm_select
+        nv_nvm_auto
         _nv_nvm_previous_pwd="$PWD"
       fi
     }
@@ -14,6 +14,6 @@ if [[ "${ENVY_NVM_ENABLED:-}" == 1 && "${ENVY_NODE_BACKEND:-}" != system && -r "
         PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_nv_nvm_prompt"
       fi
     fi
-    nv_nvm_select
+    nv_nvm_auto
   fi
 fi

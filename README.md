@@ -647,6 +647,10 @@ packages are retained, and adopted scripts/default aliases are backed up.
 
 Managed Bash/Zsh selects the nearest `.nvmrc`, otherwise the default. Missing
 project versions require an explicit `nvm install`; startup never downloads.
+Interactive shells load nvm only when needed: the generated default already leads
+`PATH`, so nvm is sourced on the first `nvm` command or when the applicable
+`.nvmrc` or its contents change. Leaving a project restores the default; an
+explicit `nvm use` persists until then.
 The generated environment prefixes the configured default's native bin directory
 while `nvm` is enabled and current. Ordinary `npm` resolves to that native
 executable in `envy exec` and inherited processes; no npm wrapper is installed.
